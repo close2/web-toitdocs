@@ -606,6 +606,12 @@
         state.subState.push(CLASS_SIGNATURE_AFTER_CLASS);
         return "keyword"
       }
+      // Unlike the other names, `statemachine` can be used for functions and globals.
+      if (stream.match(/statemachine(?=[ ]+[a-zA-Z_])/)) {
+        state.context.push([tokenizeStatemachine, 2]);
+        state.subState.push(CLASS_SIGNATURE_AFTER_CLASS);
+        return "keyword"
+      }
       return null;
     }
 
@@ -698,6 +704,60 @@
       }
     }
 
+    function tokenizeStatemachine(stream, state) {
+      if (subState(state) != CLASS_BODY) return tokenizeClass(stream, state);
+      return tokenizeStatemachineMember(stream, state);
+    }
+
+    var STATE_NAME = 0;
+    var STATE_BODY = 1;
+    function tokenizeState(stream, state) {
+      if (subState(state) == STATE_NAME) {
+        if (!stream.match(IDENTIFIER)) {
+          stream.skipToEnd();
+          return "class_error";
+        }
+        setSubState(state, STATE_BODY);
+        // The parameters. Popped by the ':'.
+        state.context.push([tokenizeFunctionSignature, last(state.context)[1] + 2]);
+        state.subState.push(null);
+        return "class_name";
+      }
+      return tokenizeStatemachineMember(stream, state);
+    }
+
+    // States can contain other states, so the members can have any indentation.
+    function tokenizeStatemachineMember(stream, state) {
+      var comment_result = tryComments(stream, state);
+      if (comment_result) return comment_result;
+
+      var bodyIndentation = stream.indentation() + 2;
+      if (stream.match(/(initial[ ]+)?state(?=[ ]+[a-zA-Z_])/)) {
+        state.context.push([tokenizeState, bodyIndentation]);
+        state.subState.push(STATE_NAME);
+        return "keyword";
+      }
+      var inState = last(state.context)[0] == tokenizeState;
+      if (inState && stream.match(/(enter|leave|run)(?=[ ]*:)/)) {
+        state.context.push([tokenizeFunctionBody, bodyIndentation]);
+        state.subState.push(null);
+        return "constructor_keyword";
+      }
+      state.context.push([tokenizeMemberDeclaration, bodyIndentation]);
+      state.subState.push(MEMBER_DECLARATION_START);
+      return tokenizeMemberDeclaration(stream, state);
+    }
+
+    function tryBecome(stream, state) {
+      if (!stream.match(/become(?=[ ]+[a-zA-Z_])/, false)) return null;
+      for (var i = 0; i < state.context.length; i++) {
+        if (state.context[i][0] != tokenizeStatemachine) continue;
+        stream.match("become");
+        return "keyword";
+      }
+      return null;
+    }
+
     var MEMBER_DECLARATION_START = 0;
     var MEMBER_DECLARATION_AFTER_STATIC_ABSTRACT = 1;
     var MEMBER_DECLARATION_AFTER_OPERATOR = 2;
@@ -706,6 +766,7 @@
       var comment_result = tryComments(stream, state);
       if (comment_result) return comment_result;
 
+      var bodyIndentation = last(state.context)[1];
       if (subState(state) == MEMBER_DECLARATION_START) {
         if (stream.match(/abstract(?!-\w)\b/) || stream.match(/static(?!-\w)\b/)) {
           setSubState(state, MEMBER_DECLARATION_AFTER_STATIC_ABSTRACT);
@@ -719,18 +780,18 @@
           if (stream.match(/\.[a-zA-Z_]\w*/, false)) {
             setSubState(state, MEMBER_DECLARATION_AFTER_NAMED_CONSTRUCTOR);
           } else {
-            state.context.push([tokenizeFunctionBody, 4]);
+            state.context.push([tokenizeFunctionBody, bodyIndentation]);
             state.subState.push(null);
-            state.context.push([tokenizeFunctionSignature, 6]);
+            state.context.push([tokenizeFunctionSignature, bodyIndentation + 2]);
             state.subState.push(null);
           }
           return "constructor_keyword"
         }
       } else if (subState(state) == MEMBER_DECLARATION_AFTER_NAMED_CONSTRUCTOR) {
         stream.match(/\.[a-zA-Z_]\w*/);
-        state.context.push([tokenizeFunctionBody, 4]);
+        state.context.push([tokenizeFunctionBody, bodyIndentation]);
         state.subState.push(null);
-        state.context.push([tokenizeFunctionSignature, 6]);
+        state.context.push([tokenizeFunctionSignature, bodyIndentation + 2]);
         state.subState.push(null);
         return "member_named_constructor"
       }
@@ -740,9 +801,9 @@
       // Even if things go wrong, assume that we are going to parse the rest of
       // the signature first, followed by the body.
       // If we find a `:` we will pop the signature by hand.
-      state.context.push([tokenizeFunctionBody, 4]);
+      state.context.push([tokenizeFunctionBody, bodyIndentation]);
       state.subState.push(null);
-      state.context.push([tokenizeFunctionSignature, 6]);
+      state.context.push([tokenizeFunctionSignature, bodyIndentation + 2]);
       state.subState.push(null);
       if (currentSubState == MEMBER_DECLARATION_AFTER_OPERATOR && stream.match(OVERRIDABLE_OPERATOR)) {
         return "member_operator_name"
@@ -769,7 +830,7 @@
     }
 
     function tokenizeFunctionBody(stream, state) {
-      var matched_result = tryExpression(stream, state);
+      var matched_result = tryBecome(stream, state) || tryExpression(stream, state);
       if (matched_result) return matched_result;
 
       stream.eatWhile(/[^ ]/);
