@@ -738,7 +738,7 @@
         return "keyword";
       }
       var inState = last(state.context)[0] == tokenizeState;
-      if (inState && stream.match(/(enter|leave|run)(?=[ ]*:)/)) {
+      if (inState && stream.match(/(enter|leave|run)(?=[ ]*:)|after(?=[ ]+--)/)) {
         state.context.push([tokenizeFunctionBody, bodyIndentation]);
         state.subState.push(null);
         return "constructor_keyword";
